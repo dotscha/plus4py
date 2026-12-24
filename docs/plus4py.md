@@ -1,5 +1,7 @@
 # plus4py
 
+*[Magyar változat](https://github.com/dotscha/plus4py/blob/main/docs/plus4py.hu.md)*
+
 `plus4py` drives the [plus4emu](https://github.com/istvan-v/plus4emu) Commodore Plus/4 emulator from Python. It runs headless and is precise to the clock cycle. With it you can:
 
 - configure the machine (Plus/4 or C16, PAL or NTSC, RAM size, SID card);

@@ -1,5 +1,7 @@
 # plus4py
 
+*[Magyar változat](README.hu.md)*
+
 Drive the [plus4emu](https://github.com/istvan-v/plus4emu) Commodore Plus/4 emulator from Python, headless.
 
 - Python side: `python/plus4py/` is a single pure-Python module that uses `ctypes`. It needs no compiler and no Python headers, and works with any Python 3.
