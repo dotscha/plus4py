@@ -1,0 +1,28 @@
+# The wheels are made by ./build.sh (docker/build_wheel.sh), because the
+# emulator library has to be compiled first.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plus4py"
+dynamic = ["version"]
+description = "Drive the plus4emu Commodore Plus/4 emulator from Python: headless and cycle exact"
+readme = "docs/plus4py.md"
+requires-python = ">=3.8"
+license = "GPL-2.0-or-later"
+license-files = ["LICENSE", "THIRD-PARTY.md", "licenses/*"]
+keywords = ["commodore", "plus4", "c16", "emulator", "retrocomputing"]
+
+[project.optional-dependencies]
+image = ["Pillow"]          # for screenshot_image()
+
+[tool.setuptools]
+packages = ["plus4py"]
+package-dir = {"" = "python"}
+
+[tool.setuptools.package-data]
+plus4py = ["*.so", "*.dll", "roms/*.rom"]
+
+[tool.setuptools.dynamic]
+version = {attr = "plus4py.__version__"}

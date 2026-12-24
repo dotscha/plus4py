@@ -1,0 +1,2 @@
+/* Linux: export only the C API, hide libsndfile and libc++ */
+{ global: Plus4*; local: *; };

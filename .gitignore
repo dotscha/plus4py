@@ -1,0 +1,11 @@
+build/
+dist/
+python/plus4py/libplus4emu.so
+python/plus4py/plus4emu.dll
+python/plus4py/roms/
+__pycache__/
+*.png
+# local experiments, not part of plus4py
+/music/
+/tunnel/
+/original_music/

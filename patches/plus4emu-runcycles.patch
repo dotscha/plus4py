@@ -1,0 +1,246 @@
+diff --git a/plus4lib/plus4api.cpp b/plus4lib/plus4api.cpp
+index 494c654..851ed2c 100644
+--- a/plus4lib/plus4api.cpp
++++ b/plus4lib/plus4api.cpp
+@@ -68,6 +68,8 @@ AudioOutput_::~AudioOutput_()
+ 
+ void AudioOutput_::sendAudioData(const int16_t *buf, size_t nFrames)
+ {
++  // plus4py: the base class writes the sound file (Plus4VM_SetAudioOutputFile)
++  Plus4Emu::AudioOutput::sendAudioData(buf, nFrames);
+   audioOutputCallback(audioOutputCallbackUserData, buf, nFrames);
+ }
+ 
+diff --git a/src/cpu.cpp b/src/cpu.cpp
+index a78115a..9958c58 100644
+--- a/src/cpu.cpp
++++ b/src/cpu.cpp
+@@ -63,7 +63,9 @@ namespace Plus4 {
+       haveBreakPoints(false),
+       breakPointPriorityThreshold(0),
+       singleStepModeNextAddr(int32_t(-1)),
+-      newPCAddress(int32_t(-1))
++      newPCAddress(int32_t(-1)),
++      breakSkipPC(-1),
++      stopRequested(false)
+   {
+     try {
+       memoryReadCallbacks = new M7501MemoryReadCallback[65536];
+@@ -104,10 +106,23 @@ namespace Plus4 {
+       unsigned char n = *(currentOpcode++);
+       switch (n) {
+       case CPU_OP_RD_OPCODE:
++        if (PLUS4EMU_UNLIKELY(stopRequested)) {
++          currentOpcode--;              // stall at instruction boundary
++          break;
++        }
+         if (PLUS4EMU_EXPECT(!(interruptFlag | resetFlag))) {
+           uint8_t opNum = readMemory(reg_PC);
+-          if (uint8_t(haveBreakPoints) | singleStepMode)
+-            checkOpcodeReadBreakPoint(reg_PC, opNum);
++          if (uint8_t(haveBreakPoints) | singleStepMode) {
++            if (int32_t(reg_PC) != breakSkipPC) {
++              checkOpcodeReadBreakPoint(reg_PC, opNum);
++              if (stopRequested) {
++                breakSkipPC = reg_PC;   // do not break here again on resume
++                currentOpcode--;
++                break;
++              }
++            }
++            breakSkipPC = -1;
++          }
+           reg_PC = (reg_PC + 1) & 0xFFFF;
+           currentOpcode = &(opcodeTable[size_t(opNum) << 4]);
+         }
+diff --git a/src/cpu.hpp b/src/cpu.hpp
+index 0733900..3356e3d 100644
+--- a/src/cpu.hpp
++++ b/src/cpu.hpp
+@@ -168,6 +168,7 @@ namespace Plus4 {
+     uint8_t     breakPointPriorityThreshold;
+     int32_t     singleStepModeNextAddr;
+     int32_t     newPCAddress;
++    int32_t     breakSkipPC;    // plus4py: skip opcode breakpoint once
+     void checkOpcodeReadBreakPoint(uint16_t addr, uint8_t value);
+     void checkReadBreakPoint(uint16_t addr, uint8_t value);
+     void checkWriteBreakPoint(uint16_t addr, uint8_t value);
+@@ -181,6 +182,9 @@ namespace Plus4 {
+       memoryWriteCallbacks[addr](memoryCallbackUserData, addr, value);
+     }
+    public:
++    // plus4py: when set, the CPU stalls before the next opcode fetch; an
++    // opcode read breakpoint that sets it stops before the instruction runs
++    bool        stopRequested;
+     M7501();
+     virtual ~M7501();
+     inline void setMemoryReadCallback(uint16_t addr_,
+diff --git a/src/plus4vm.cpp b/src/plus4vm.cpp
+index 2a5f02c..7d86528 100644
+--- a/src/plus4vm.cpp
++++ b/src/plus4vm.cpp
+@@ -962,6 +962,7 @@ namespace Plus4 {
+                                 * double(int32_t(tedInputClockFrequency))
+                                 * (1.0 / 4294967296000000.0));
+     if (tedCycles >= 0) {
++      ted->stopRequested = false;
+       tedCycles = tedCycles - ted->run(tedCycles);
+       tedTimeRemaining = tedTimeRemaining
+                          - int64_t(double(tedCycles) * 4294967296000000.0
+@@ -969,6 +970,33 @@ namespace Plus4 {
+     }
+   }
+ 
++  uint64_t Plus4VM::runCycles(uint64_t nCycles)
++  {
++    Plus4Emu::VirtualMachine::run(0);
++    bool    newTapeCallbackFlag = (getTapeButtonState() != 0);
++    if (newTapeCallbackFlag != tapeCallbackFlag) {
++      tapeCallbackFlag = newTapeCallbackFlag;
++      if (!tapeCallbackFlag) {
++        ted->setTapeInput(false);
++        tapeFeedbackSignal = 0;
++      }
++      ted->setCallback(&tapeCallback, this, (tapeCallbackFlag ? 1 : 0));
++    }
++    ted->stopRequested = false;
++    uint64_t  startCnt = ted->cycleCounter;
++    uint64_t  endCnt = startCnt + nCycles;
++    while (ted->cycleCounter < endCnt && !ted->stopRequested) {
++      uint64_t  n = endCnt - ted->cycleCounter;
++      if (n > 50000U)
++        n = 50000U;
++      // TED::run() executes cycles while the remaining count is >= 0
++      ted->run(int(n) * ted->getSingleClockCycleLength() - 1);
++    }
++    ted->stopRequested = false;
++    ted->flushVideoOutput();
++    return (ted->cycleCounter - startCnt);
++  }
++
+   void Plus4VM::reset(bool isColdReset)
+   {
+     stopDemoPlayback();         // TODO: should be recorded as an event ?
+diff --git a/src/plus4vm.hpp b/src/plus4vm.hpp
+index 45b6f9e..5ea0cb7 100644
+--- a/src/plus4vm.hpp
++++ b/src/plus4vm.hpp
+@@ -191,6 +191,20 @@ namespace Plus4 {
+      * Run emulation for the specified number of microseconds.
+      */
+     virtual void run(size_t microseconds);
++    /*!
++     * plus4py: run exactly 'nCycles' TED single clock cycles (~886 kHz), or
++     * until requestStop() is called (e.g. from a breakpoint callback).
++     * Returns the number of cycles actually run.
++     */
++    uint64_t runCycles(uint64_t nCycles);
++    inline uint64_t getCycleCounter() const
++    {
++      return ted->cycleCounter;
++    }
++    inline void requestStop()
++    {
++      ted->stopRequested = true;
++    }
+     /*!
+      * Reset emulated machine; if 'isColdReset' is true, RAM is cleared.
+      */
+diff --git a/src/soundio.cpp b/src/soundio.cpp
+index 7effeae..bc25cb9 100644
+--- a/src/soundio.cpp
++++ b/src/soundio.cpp
+@@ -23,8 +23,25 @@
+ #include <sndfile.h>
+ #include <vector>
+ 
++#ifdef _WIN32
++#  include <windows.h>
++#endif
++
+ namespace Plus4Emu {
+ 
++  // open sound file for writing; file names are UTF-8 on all platforms
++  static SNDFILE *openSoundFile(const std::string& fileName, SF_INFO& sfinfo)
++  {
++#ifdef _WIN32
++    wchar_t tmpBuf[512];
++    if (!MultiByteToWideChar(CP_UTF8, 0, fileName.c_str(), -1, tmpBuf, 512))
++      return (SNDFILE *) 0;
++    return sf_wchar_open(tmpBuf, SFM_WRITE, &sfinfo);
++#else
++    return sf_open(fileName.c_str(), SFM_WRITE, &sfinfo);
++#endif
++  }
++
+   AudioOutput::AudioOutput()
+     : outputFileName(""),
+       soundFile((SNDFILE *) 0),
+@@ -90,7 +107,7 @@ namespace Plus4Emu {
+         sfinfo.samplerate = int(sampleRate + 0.5);
+         sfinfo.channels = 1;
+         sfinfo.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
+-        soundFile = sf_open(outputFileName.c_str(), SFM_WRITE, &sfinfo);
++        soundFile = openSoundFile(outputFileName, sfinfo);
+         if (!soundFile) {
+           outputFileName = "";
+           throw Exception("error opening output sound file");
+@@ -126,7 +143,7 @@ namespace Plus4Emu {
+       sfinfo.samplerate = int(sampleRate + 0.5);
+       sfinfo.channels = 1;
+       sfinfo.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
+-      soundFile = sf_open(fileName.c_str(), SFM_WRITE, &sfinfo);
++      soundFile = openSoundFile(fileName, sfinfo);
+       if (!soundFile)
+         throw Exception("error opening output sound file");
+       outputFileName = fileName;
+diff --git a/src/ted.hpp b/src/ted.hpp
+index d770233..13d154b 100644
+--- a/src/ted.hpp
++++ b/src/ted.hpp
+@@ -710,6 +710,20 @@ namespace Plus4 {
+       tape_write_state = bool(n & uint8_t(0x02));
+     }
+    public:
++    // plus4py: number of single clock cycles run, and stop request flag
++    uint64_t    cycleCounter;
++    // plus4py: send buffered video output to the display now
++    inline void flushVideoOutput()
++    {
++      if (video_buf_pos > 0) {
++        videoOutputCallback(&(video_buf[0]), size_t(video_buf_pos));
++        video_buf_pos = 0;
++      }
++    }
++    inline int getSingleClockCycleLength() const
++    {
++      return int(singleClockCycleLength);
++    }
+     TED7360();
+     virtual ~TED7360();
+     // Load 'cnt' bytes of ROM data from 'buf' to bank 'bankNum' (0 to 3),
+diff --git a/src/ted_init.cpp b/src/ted_init.cpp
+index c2b42ed..9d0921d 100644
+--- a/src/ted_init.cpp
++++ b/src/ted_init.cpp
+@@ -33,6 +33,7 @@ namespace Plus4 {
+ 
+   TED7360::TED7360() : M7501()
+   {
++    cycleCounter = 0;
+     tedRegisters[0x07] = uint8_t(0x00);         // default to PAL mode
+     for (int i = 0; i < int(sizeof(callbacks) / sizeof(TEDCallback)); i++) {
+       callbacks[i].func = (PLUS4EMU_REGPARM1 void (*)(void *)) 0;
+diff --git a/src/ted_main.cpp b/src/ted_main.cpp
+index 08ef697..e9580f3 100644
+--- a/src/ted_main.cpp
++++ b/src/ted_main.cpp
+@@ -450,7 +450,8 @@ namespace Plus4 {
+         videoColumn = uint8_t(videoColumn != 113 ? (videoColumn + 1) : 0);
+       videoColumn &= uint8_t(0x7E);
+       nCycles = nCycles - int(singleClockCycleLength);
+-    } while (PLUS4EMU_EXPECT(nCycles >= 0));
++      cycleCounter++;
++    } while (PLUS4EMU_EXPECT(nCycles >= 0) && !stopRequested);
+     return nCycles;
+   }
+ 
